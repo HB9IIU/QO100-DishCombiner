@@ -24,6 +24,54 @@ PlutoSDR ──> Splitter ──┤
 
 Absolute phase accuracy is not important for the final application; the optimum is found by measurement.
 
+## Why combine two dishes?
+
+When two identical transmitters and dishes radiate **in phase**, their *field strengths* add at the satellite.
+Twice the field means **four times the power density: +6 dB** compared with one dish and one PA:
+
+- **+3 dB** because twice the RF power is transmitted (two PAs), and
+- **+3 dB** because the two dishes together have twice the collecting area (twice the antenna gain).
+
+So **two dishes behave like one larger dish with twice the area**, i.e. √2 ≈ 1.41 times the diameter, fed with
+the power of both PAs.
+
+### Numeric example
+
+2400 MHz (λ = 12.5 cm), 55 % dish efficiency, 50 W PAs, feedline losses ignored:
+
+| Setup | Antenna gain | RF power | EIRP | vs. single dish |
+| --- | --- | --- | --- | --- |
+| One 1.2 m dish, one 50 W PA | 27.0 dBi | 50 W (47.0 dBm) | 44.0 dBW | reference |
+| One 1.2 m dish, two 50 W PAs combined | 27.0 dBi | 100 W (50.0 dBm) | 47.0 dBW | +3 dB |
+| **Two 1.2 m dishes, one 50 W PA each, in phase** | 2 × 27.0 dBi | 2 × 50 W | **50.0 dBW** | **+6 dB** |
+| One 1.7 m dish, 100 W | 30.0 dBi | 100 W (50.0 dBm) | 50.0 dBW | +6 dB |
+
+Two 1.2 m dishes with two 50 W PAs give the same uplink as a 1.7 m dish with a 100 W PA. That can be easier to
+build: smaller dishes are cheaper, easier to mount and have less wind load, and two moderate PAs are often more
+practical than one large one.
+
+### Why the phase matters
+
+The +6 dB only appears when both signals arrive exactly in phase. For equal amplitudes, the combined power
+falls with the phase error Δφ as cos²(Δφ/2):
+
+| Phase error | Loss vs. perfect | Gain over one dish |
+| --- | --- | --- |
+| 10° | −0.03 dB | +6.0 dB |
+| 30° | −0.3 dB | +5.7 dB |
+| 60° | −1.3 dB | +4.8 dB |
+| 90° | −3.0 dB | +3.0 dB |
+| 120° | −6.0 dB | 0 dB |
+| 180° | signals cancel | no uplink |
+
+The two paths (cables, PAs, dish feeds) never have identical phase, and the difference is unknown. A random
+setting can therefore give anything between +6 dB and total cancellation. The PE44820 in one path, controlled
+by the ESP32, lets you find the setting that gives the maximum signal. A precision of a few degrees is
+plenty, which the 1.4° steps of the PE44820 easily provide.
+
+The phase shifter sits in the low-level path *before* PA 2, so its insertion loss (about 7 dB) only means PA 2
+needs a little more drive; it does not reduce the transmitted power.
+
 ## Status
 
 | Part | Status |
