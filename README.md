@@ -27,30 +27,28 @@ Absolute phase accuracy is not important for the final application; the optimum 
 ## Why combine two dishes?
 
 When two identical transmitters and dishes radiate **in phase**, their *field strengths* add at the satellite.
-Twice the field means **four times the power density: +6 dB** compared with one dish and one PA:
-
-- **+3 dB** because twice the RF power is transmitted (two PAs), and
-- **+3 dB** because the two dishes together have twice the collecting area (twice the antenna gain).
-
-So **two dishes behave like one larger dish with twice the area**, i.e. √2 ≈ 1.41 times the diameter, fed with
-the power of both PAs.
+Twice the field means **four times the power at the satellite: +6 dB** compared with one dish and one PA.
 
 ### Numeric example
 
-2400 MHz, 55 % dish efficiency, feedline losses ignored. **EIRP = power + antenna gain.**
+2400 MHz, 1.2 m dishes (55 % efficiency), feedline losses ignored:
 
-| Setup | Power | Antenna gain | EIRP | Improvement |
-| --- | --- | --- | --- | --- |
-| A. One 1.2 m dish, 50 W | 17 dBW | 27 dBi | 44 dBW | — |
-| B. One 1.2 m dish, 100 W | 20 dBW | 27 dBi | 47 dBW | +3 dB |
-| **C. Two 1.2 m dishes, 50 W each, in phase** | **20 dBW** | **30 dBi** | **50 dBW** | **+6 dB** |
-| D. One 1.7 m dish, 100 W | 20 dBW | 30 dBi | 50 dBW | +6 dB |
+| | One dish | Two dishes, in phase |
+| --- | --- | --- |
+| Dishes | 1 × 1.2 m | 2 × 1.2 m |
+| Power amplifiers | 1 × 50 W | 2 × 50 W |
+| Total power | 50 W = 17 dBW | 100 W = 20 dBW |
+| Antenna gain | 27 dBi | 30 dBi |
+| **EIRP** (power + gain) | **44 dBW** | **50 dBW** |
+| **Result** | reference | **+6 dB = 4 × the power at the satellite** |
 
-In setup C, the total power is 2 × 50 W = 100 W (20 dBW), and the two dishes together act as one antenna with
-twice the area: 27 + 3 = 30 dBi. C and D are therefore equivalent.
+Where the +6 dB comes from:
 
-Two 1.2 m dishes with two 50 W PAs give the same uplink as a 1.7 m dish with a 100 W PA. That can be easier to
-build: smaller dishes are cheaper, easier to mount and have less wind load, and two moderate PAs are often more
+- **+3 dB** from twice the power (two PAs instead of one), and
+- **+3 dB** from twice the antenna area (two dishes act together like one antenna).
+
+To get the same +6 dB with a single dish, you would need a **1.7 m dish and a 100 W PA**. Two smaller dishes can
+be easier to build: smaller dishes are cheaper, easier to mount and have less wind load, and two moderate PAs are often more
 practical than one large one.
 
 ### Why the phase matters
