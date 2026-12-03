@@ -37,14 +37,17 @@ the power of both PAs.
 
 ### Numeric example
 
-2400 MHz (λ = 12.5 cm), 55 % dish efficiency, 50 W PAs, feedline losses ignored:
+2400 MHz, 55 % dish efficiency, feedline losses ignored. **EIRP = power + antenna gain.**
 
-| Setup | Antenna gain | RF power | EIRP | vs. single dish |
+| Setup | Power | Antenna gain | EIRP | Improvement |
 | --- | --- | --- | --- | --- |
-| One 1.2 m dish, one 50 W PA | 27.0 dBi | 50 W (47.0 dBm) | 44.0 dBW | reference |
-| One 1.2 m dish, two 50 W PAs combined | 27.0 dBi | 100 W (50.0 dBm) | 47.0 dBW | +3 dB |
-| **Two 1.2 m dishes, one 50 W PA each, in phase** | 2 × 27.0 dBi | 2 × 50 W | **50.0 dBW** | **+6 dB** |
-| One 1.7 m dish, 100 W | 30.0 dBi | 100 W (50.0 dBm) | 50.0 dBW | +6 dB |
+| A. One 1.2 m dish, 50 W | 17 dBW | 27 dBi | 44 dBW | — |
+| B. One 1.2 m dish, 100 W | 20 dBW | 27 dBi | 47 dBW | +3 dB |
+| **C. Two 1.2 m dishes, 50 W each, in phase** | **20 dBW** | **30 dBi** | **50 dBW** | **+6 dB** |
+| D. One 1.7 m dish, 100 W | 20 dBW | 30 dBi | 50 dBW | +6 dB |
+
+In setup C, the total power is 2 × 50 W = 100 W (20 dBW), and the two dishes together act as one antenna with
+twice the area: 27 + 3 = 30 dBi. C and D are therefore equivalent.
 
 Two 1.2 m dishes with two 50 W PAs give the same uplink as a 1.7 m dish with a 100 W PA. That can be easier to
 build: smaller dishes are cheaper, easier to mount and have less wind load, and two moderate PAs are often more
