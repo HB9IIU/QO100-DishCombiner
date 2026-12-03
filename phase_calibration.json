@@ -1,0 +1,12 @@
+{
+  "frequency_hz": 2406500000,
+  "measurement_runs": 10,
+  "lookup_table": "phase_sweep.csv",
+  "phase_equation": {
+    "input": "nominal phase in degrees",
+    "output": "unwrapped phase relative to control word 0 in degrees",
+    "slope": 1.0284824765955327,
+    "intercept_degrees": -2.16424580094125,
+    "rms_fit_error_degrees": 1.7137881185696147
+  }
+}
