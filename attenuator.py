@@ -19,7 +19,7 @@ from PyQt6.QtGui import QPainter, QColor, QPen, QFont, QPixmap, QPolygonF, QIcon
 from PyQt6.QtWidgets import (
     QApplication, QDoubleSpinBox, QSpinBox, QFormLayout, QHeaderView, QLabel,
     QMainWindow, QMessageBox, QPushButton, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QHBoxLayout, QWidget, QTabWidget, QProgressBar, QFrame, QSplitter, QScrollArea,
+    QVBoxLayout, QHBoxLayout, QWidget, QTabWidget, QProgressBar, QFrame, QSplitter, QScrollArea, QSlider,
 )
 
 SWEEP_POINTS = 71
@@ -32,7 +32,7 @@ def validate_frequency_range(center_hz, span_hz):
         raise ValueError("The full sweep must stay between 1100 and 3000 MHz.")
 
 
-ESP32_IDENTITY = "PE44820-CTRL"
+ESP32_IDENTITY = "PE43702-CTRL"
 _esp32_identified = {}  # (port, USB serial number) -> True if it runs the PE44820 controller firmware
 _esp32_lock = threading.Lock()
 
@@ -110,17 +110,42 @@ def measure_s21(center_hz, span_hz):
 
 APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 ASSET_DIR = Path(__file__).resolve().parent
-REFERENCE_FILE = APP_DIR / "through_reference.json"
-SWEEP_FILE = APP_DIR / "phase_sweep.csv"
-REPEATABILITY_FILE = APP_DIR / "repeatability.csv"
-CALIBRATION_FILE = APP_DIR / "phase_calibration.json"
+REFERENCE_FILE = APP_DIR / "attenuator_through_reference.json"
+SWEEP_FILE = APP_DIR / "attenuator_characterization_sweep.csv"
+REPEATABILITY_FILE = APP_DIR / "attenuator_repeatability.csv"
+LOOKUP_FILE = APP_DIR / "attenuator_lookup_table.csv"
+CALIBRATION_FILE = APP_DIR / "attenuator_calibration.json"
+WORDS = 128
+RUNS = 10
+POLYNOMIAL_ORDER = 4
+
+
+def fit_polynomial(attenuation):
+    """Fit measured attenuation (per control word) against nominal; return coefficients (highest power first) and RMS error."""
+    nominal = np.arange(WORDS) * 0.25
+    coefficients = np.polyfit(nominal, attenuation, POLYNOMIAL_ORDER)
+    rms = np.sqrt(np.mean((np.asarray(attenuation) - np.polyval(coefficients, nominal)) ** 2))
+    return [float(c) for c in coefficients], float(rms)
+
+
+def format_polynomial(coefficients):
+    terms = []
+    for power, value in zip(range(len(coefficients) - 1, -1, -1), coefficients):
+        x = {0: "", 1: "·x", 2: "·x²", 3: "·x³", 4: "·x⁴"}[power]
+        terms.append(f"{value:+.4g}{x}")
+    return "y = " + "  ".join(terms)
 
 
 def set_phase(device, word):
     device.write(f"{word}\n".encode("ascii"))
-    reply = device.readline().decode("ascii", errors="replace").strip()
-    if reply != f"OK {word}":
-        raise RuntimeError(f"ESP32 response for {word}: {reply or 'timeout'}")
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        reply = device.readline().decode("ascii", errors="replace").strip()
+        if reply == f"OK {word}":
+            return
+        if reply == "ERROR":
+            raise RuntimeError(f"ESP32 rejected word {word}")
+    raise RuntimeError(f"ESP32 response for {word}: timeout")
 
 
 class Measurement(QThread):
@@ -172,7 +197,7 @@ class PhaseSweep(QThread):
         try:
             with serial.Serial(find_device_port("ESP32"), 115200, timeout=3) as device:
                 device.reset_input_buffer()
-                for word in range(256):
+                for word in range(128):
                     if self.isInterruptionRequested():
                         return
                     set_phase(device, word)
@@ -197,8 +222,8 @@ class RepeatabilitySweep(QThread):
         try:
             with serial.Serial(find_device_port("ESP32"), 115200, timeout=3) as device:
                 device.reset_input_buffer()
-                for run in range(10):
-                    for word in range(256):
+                for run in range(RUNS):
+                    for word in range(WORDS):
                         if self.isInterruptionRequested():
                             return
                         set_phase(device, word)
@@ -209,72 +234,6 @@ class RepeatabilitySweep(QThread):
             self.complete.emit()
         except Exception as error:
             self.failed.emit(str(error))
-
-
-class PhaseSelector(QWidget):
-    changed = pyqtSignal(float)
-    released = pyqtSignal()
-
-    def __init__(self):
-        super().__init__()
-        self.angle = 0.0
-        self.measured_text = "—"
-        self.setMinimumSize(280, 280)
-
-    def paintEvent(self, event):
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        center = QPointF(self.width() / 2, self.height() / 2)
-        radius = min(self.width(), self.height()) * 0.32
-        painter.setPen(QPen(QColor("#486276"), 2))
-        painter.setBrush(QColor("#101a27"))
-        painter.drawEllipse(center, radius, radius)
-        painter.setFont(QFont("Segoe UI", 11))
-        for angle, label in ((0, "0°"), (90, "90°"), (180, "180°"), (270, "270°")):
-            radians = math.radians(angle)
-            x = center.x() + (radius + 23) * math.sin(radians)
-            y = center.y() - (radius + 23) * math.cos(radians)
-            painter.setPen(QColor("#b9cddd"))
-            painter.drawText(int(x - 23), int(y - 10), 46, 20, Qt.AlignmentFlag.AlignCenter, label)
-        radians = math.radians(self.angle)
-        point = QPointF(center.x() + radius * math.sin(radians), center.y() - radius * math.cos(radians))
-        painter.setPen(QPen(QColor("#42d2ce"), 2))
-        line_start = QPointF(center.x() + 90 * math.sin(radians), center.y() - 90 * math.cos(radians))
-        painter.drawLine(line_start, point)
-        painter.setBrush(QColor("#42d2ce"))
-        painter.drawEllipse(point, 9, 9)
-        label_point = QPointF(center.x() + (radius + 48) * math.sin(radians), center.y() - (radius + 48) * math.cos(radians))
-        painter.setPen(QColor("#42d2ce"))
-        painter.setFont(QFont("Segoe UI", 16, QFont.Weight.DemiBold))
-        painter.drawText(int(label_point.x() - 38), int(label_point.y() - 16), 76, 32, Qt.AlignmentFlag.AlignCenter, f"{round(self.angle) % 360}°")
-        painter.setPen(QColor("#f2f8fb"))
-        painter.setFont(QFont("Segoe UI", 20, QFont.Weight.DemiBold))
-        painter.drawText(int(center.x() - 100), int(center.y() - 21), 200, 42, Qt.AlignmentFlag.AlignCenter, self.measured_text)
-        painter.setPen(QColor("#93a9bc"))
-        painter.setFont(QFont("Segoe UI", 9))
-        painter.drawText(int(center.x() - 80), int(center.y() + 22), 160, 20, Qt.AlignmentFlag.AlignCenter, "MEASURED PHASE")
-
-    def mousePressEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.set_from_position(event.position())
-
-    def mouseMoveEvent(self, event):
-        if event.buttons() & Qt.MouseButton.LeftButton:
-            self.set_from_position(event.position())
-
-    def mouseReleaseEvent(self, event):
-        if event.button() == Qt.MouseButton.LeftButton:
-            self.set_from_position(event.position())
-            self.released.emit()
-
-    def set_from_position(self, point):
-        x = point.x() - self.width() / 2
-        y = self.height() / 2 - point.y()
-        if math.hypot(x, y) > 5:
-            self.angle = math.degrees(math.atan2(x, y)) % 360
-            self.measured_text = "—"
-            self.changed.emit(self.angle)
-            self.update()
 
 
 class StationDiagram(QWidget):
@@ -363,7 +322,7 @@ class ControlMeasurement(QThread):
 class Window(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("PE44820 Characterization")
+        self.setWindowTitle("PE43702 Characterization")
         self.resize(1440, 920)
         self.setMinimumSize(950, 650)
         self.center = QDoubleSpinBox()
@@ -383,7 +342,7 @@ class Window(QMainWindow):
         form.addWidget(QLabel("Span:"))
         form.addWidget(self.span)
         form.addStretch()
-        self.sweep_button = QPushButton("Sweep all 256 phase settings")
+        self.sweep_button = QPushButton("Sweep all 128 attenuation settings")
         self.sweep_button.setObjectName("primaryButton")
         self.sweep_button.clicked.connect(self.start_phase_sweep)
         self.repeat_button = QPushButton("Build model (10 sweeps)")
@@ -410,12 +369,12 @@ class Window(QMainWindow):
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.gain_plot = pg.PlotWidget(title="Gain at center frequency")
         self.gain_plot.setLabel("left", "Gain", units="dB")
-        self.gain_plot.setLabel("bottom", "Nominal phase", units="°")
+        self.gain_plot.setLabel("bottom", "Nominal attenuation", units="dB")
         self.gain_plot.showGrid(x=True, y=True)
         self.gain_curve = self.gain_plot.plot(pen=pg.mkPen("c", width=2))
         self.phase_plot = pg.PlotWidget(title="Phase relative to word 0")
         self.phase_plot.setLabel("left", "Measured phase", units="°")
-        self.phase_plot.setLabel("bottom", "Nominal phase", units="°")
+        self.phase_plot.setLabel("bottom", "Nominal attenuation", units="dB")
         self.phase_plot.showGrid(x=True, y=True)
         self.phase_curve = self.phase_plot.plot(pen=pg.mkPen("y", width=2))
         self.reference_gain_plot = pg.PlotWidget(title="THROUGH reference gain")
@@ -432,39 +391,36 @@ class Window(QMainWindow):
         sweep_plots = QWidget()
         sweep_layout = QVBoxLayout(sweep_plots)
         sweep_info = QLabel(
-            "<b>Phase sweep</b><br>"
-            "Connect the phase shifter between the NanoVNA ports, using the same RF cables as for the THROUGH reference.<br>"
-            "NanoVNA CH0  ──  phase shifter  ──  NanoVNA CH1<br>"
-            "The ESP32 changes all 256 settings while the NanoVNA measures gain and phase at the selected center frequency. "
-            "The graphs show the signal loss and phase response for each setting.<br>"
-            "Gain varies with the phase setting and does not follow a simple straight line. "
-            "The Build model step saves measured gain and phase for each setting in a lookup table.<br>"
-            "Next: go to the Build model tab."
+            "<b>Attenuation sweep</b><br>"
+            "Connect the attenuator between the NanoVNA ports, using the same RF cables as for the THROUGH reference.<br>"
+            "NanoVNA CH0  ──  attenuator  ──  NanoVNA CH1<br>"
+            "The ESP32 changes all 128 settings while the NanoVNA measures gain at the selected center frequency.<br>"
+            "Gain is relative to the THROUGH reference; negative gain indicates signal loss."
         )
         sweep_info.setWordWrap(True)
         sweep_info.setStyleSheet("font-size: 16px;")
         sweep_layout.addWidget(sweep_info)
         sweep_layout.addWidget(self.sweep_button, alignment=Qt.AlignmentFlag.AlignLeft)
         sweep_layout.addWidget(self.gain_plot)
-        sweep_layout.addWidget(self.phase_plot)
+
         reference_plots = QWidget()
         reference_layout = QVBoxLayout(reference_plots)
         reference_info = QLabel(
             "<b>THROUGH reference</b><br>"
             "Choose the center frequency and span for your measurements. "
-            "The reference records the response of the RF connections without the phase shifter, "
+            "The reference records the response of the RF connections without the attenuator, "
             "so later measurements can be compared with it."
         )
         reference_info.setWordWrap(True)
         reference_info.setStyleSheet("font-size: 16px;")
         reference_layout.addWidget(reference_info)
         reference_layout.addLayout(form)
-        frequency_note = QLabel("PE44820 nominal band: 1700–2200 MHz; extended narrowband operation: 1100–3000 MHz. The entire sweep must remain within the extended range.")
+        frequency_note = QLabel("PE43702 range: 9 kHz–4 GHz. This app uses the existing NanoVNA sweep range of 1100–3000 MHz.")
         frequency_note.setWordWrap(True)
         reference_layout.addWidget(frequency_note)
         reference_setup = QLabel(
             "Connect the NanoVNA ports together using the RF cables and adapter you will use for the measurement. "
-            "Remove the phase shifter for this step.<br>"
+            "Remove the attenuator for this step.<br>"
             "NanoVNA CH0  ──  RF cables / adapter  ──  NanoVNA CH1<br>"
             "Then measure and save the reference."
         )
@@ -472,141 +428,99 @@ class Window(QMainWindow):
         reference_setup.setStyleSheet("font-size: 16px;")
         reference_layout.addWidget(reference_setup)
         reference_layout.addWidget(self.through_button, alignment=Qt.AlignmentFlag.AlignLeft)
-        next_step = QLabel("After the reference is saved, move to the next tab: Phase sweep.")
+        next_step = QLabel("After the reference is saved, move to the next tab: Attenuation sweep.")
         next_step.setWordWrap(True)
         next_step.setStyleSheet("font-size: 16px;")
         reference_layout.addWidget(next_step)
         reference_layout.addWidget(self.reference_gain_plot)
-        reference_layout.addWidget(self.reference_phase_plot)
+
         self.plot_tabs.addTab(reference_plots, "THROUGH reference")
-        self.plot_tabs.addTab(sweep_plots, "Phase sweep")
+        self.plot_tabs.addTab(sweep_plots, "Attenuation sweep")
         self.reference_tab = reference_plots
         self.sweep_tab = sweep_plots
-        self.repeat_plot = pg.PlotWidget(title="Gain repeatability — 10 sweeps")
-        self.repeat_plot.setLabel("left", "Gain", units="dB")
-        self.repeat_plot.setLabel("bottom", "Nominal phase", units="°")
+        self.error_plot = pg.PlotWidget(title="Averaged attenuation minus nominal")
+        self.error_plot.setLabel("left", "Error (dB)")
+        self.error_plot.setLabel("bottom", "Nominal attenuation (dB)")
+        self.error_plot.showGrid(x=True, y=True)
+        self.error_curve = self.error_plot.plot(pen=pg.mkPen("y", width=2))
+        self.repeat_plot = pg.PlotWidget(title="Repeatability: each of the 10 sweeps minus their average")
+        self.repeat_plot.setLabel("left", "Difference (dB)")
+        self.repeat_plot.setLabel("bottom", "Nominal attenuation (dB)")
         self.repeat_plot.showGrid(x=True, y=True)
-        self.repeat_curves = [self.repeat_plot.plot(pen=pg.mkPen(pg.intColor(i, hues=10), width=2)) for i in range(10)]
-        self.repeat_phase_plot = pg.PlotWidget(title="Phase repeatability relative to word 0 — 10 sweeps")
-        self.repeat_phase_plot.setLabel("left", "Relative phase", units="°")
-        self.repeat_phase_plot.setLabel("bottom", "Nominal phase", units="°")
-        self.repeat_phase_plot.showGrid(x=True, y=True)
-        self.repeat_phase_curves = [self.repeat_phase_plot.plot(pen=pg.mkPen(pg.intColor(i, hues=10), width=2)) for i in range(10)]
+        self.repeat_curves = [self.repeat_plot.plot(pen=pg.mkPen(pg.intColor(i, hues=RUNS), width=1)) for i in range(RUNS)]
         repeat_plots = QWidget()
         self.repeat_tab = repeat_plots
         repeat_layout = QVBoxLayout(repeat_plots)
-        model_info = QLabel("<b>Build model</b><br>Run ten sweeps to average the measurements and fit the phase equation y = ax + b. The repeated sweeps also show how consistent the measurements are.<br>After the model is saved, go to the Test phase settings tab.")
+        model_info = QLabel("<b>Build model</b><br>Run ten sweeps of all 128 settings and average them into a lookup table "
+                            "of measured attenuation, relative to control word 0.<br>After the model is saved, go to the Test attenuation tab.")
         model_info.setWordWrap(True)
         model_info.setStyleSheet("font-size: 16px;")
         repeat_layout.addWidget(model_info)
         repeat_layout.addWidget(self.repeat_button, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.model_label = QLabel("Model: —")
+        self.model_label.setWordWrap(True)
+        repeat_layout.addWidget(self.model_label)
+        repeat_layout.addWidget(self.error_plot)
         repeat_layout.addWidget(self.repeat_plot)
-        repeat_layout.addWidget(self.repeat_phase_plot)
         self.plot_tabs.addTab(repeat_plots, "Build model")
-        self.selector = PhaseSelector()
-        self.selector.changed.connect(self.update_phase_selection)
-        self.selector.released.connect(self.start_control_measurement)
-        self.selector.changed.connect(self.sync_angle_box)
-        self.angle_box = QSpinBox()
-        self.angle_box.setRange(0, 359)
-        self.angle_box.setWrapping(True)
-        self.angle_box.setSuffix("°")
-        self.angle_box.valueChanged.connect(self.set_angle_from_box)
-        self.measure_button = QPushButton("Measure")
+
+        self.target_box = QDoubleSpinBox()
+        self.target_box.setRange(0, 31.75)
+        self.target_box.setSingleStep(0.25)
+        self.target_box.setDecimals(2)
+        self.target_box.setSuffix(" dB")
+        self.target_slider = QSlider(Qt.Orientation.Horizontal)
+        self.target_slider.setRange(0, 3175)
+        self.target_slider.setSingleStep(25)
+        self.target_slider.setPageStep(100)
+        self.target_box.valueChanged.connect(self.set_target_from_box)
+        self.target_slider.valueChanged.connect(lambda value: self.target_box.setValue(value / 100))
+        self.target_slider.sliderReleased.connect(self.start_control_measurement)
+        self.measure_button = QPushButton("Set and measure")
         self.measure_button.setObjectName("primaryButton")
         self.measure_button.clicked.connect(self.start_control_measurement)
-        self.selected_phase_label = QLabel("Requested phase   0°")
-        self.selected_phase_label.setObjectName("controlValue")
         self.word_label = QLabel("Control word: —")
-        self.word_label.setObjectName("controlDetail")
-        self.measured_phase_label = QLabel("Measured phase: —")
-        self.measured_phase_label.setObjectName("controlValue")
-        self.control_result = QLabel("Lookup insertion loss   —\nMeasured insertion loss   —")
+        self.word_label.setObjectName("controlValue")
+        self.control_result = QLabel("Measured attenuation: —")
         self.control_result.setObjectName("controlValue")
         control_tab = QWidget()
-        control_layout = QHBoxLayout(control_tab)
-        control_layout.addWidget(self.selector, 3)
-        control_info = QVBoxLayout()
-        control_info.setSpacing(12)
-        control_info.addStretch()
-        control_heading = QLabel("TEST PHASE SETTINGS")
-        control_heading.setObjectName("sectionLabel")
-        control_info.addWidget(control_heading)
-        control_hint = QLabel("Drag the marker and release to measure, or type an angle and press Measure")
-        control_hint.setObjectName("controlDetail")
-        control_info.addWidget(control_hint)
-        angle_row = QHBoxLayout()
-        angle_row.addWidget(QLabel("Requested angle:"))
-        angle_row.addWidget(self.angle_box)
-        angle_row.addWidget(self.measure_button)
-        angle_row.addStretch()
-        control_info.addLayout(angle_row)
-        model_explanation = QLabel("The fitted equation selects the control word closest to your requested phase. The saved lookup table supplies the expected insertion loss; the NanoVNA measures the actual result.\n\n"
-                                   f"Model: {CALIBRATION_FILE.name}\nLookup table: {SWEEP_FILE.name}\nFolder: {APP_DIR}")
-        model_explanation.setWordWrap(True)
-        model_explanation.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        model_explanation.setStyleSheet("font-size: 16px;")
-        control_info.addWidget(model_explanation)
-        self.model_label = QLabel("Phase model: —")
-        self.model_label.setWordWrap(True)
-        self.model_label.setStyleSheet("font-size: 16px;")
-        control_info.addWidget(self.model_label)
-        control_info.addSpacing(12)
-        phase_values = QVBoxLayout()
-        phase_values.setSpacing(0)
-        phase_values.addWidget(self.selected_phase_label)
-        phase_values.addWidget(self.measured_phase_label)
-        control_info.addLayout(phase_values)
-        control_info.addWidget(self.word_label)
-        control_info.addSpacing(18)
-        control_info.addWidget(self.control_result)
-        self.wave_plot = pg.PlotWidget(title="Ideal combination · equal amplitudes")
-        self.wave_plot.setBackground("#101a27")
-        self.wave_plot.setLabel("left", "Relative amplitude")
-        self.wave_plot.setLabel("bottom", "Cycle", units="°")
-        self.wave_plot.showGrid(x=True, y=True, alpha=0.2)
-        self.wave_plot.setMouseEnabled(x=False, y=False)
-        self.wave_plot.setMenuEnabled(False)
-        self.wave_plot.getPlotItem().getAxis("bottom").enableAutoSIPrefix(False)
-        self.wave_plot.getPlotItem().getAxis("left").enableAutoSIPrefix(False)
-        self.wave_plot.setYRange(-2.2, 2.2, padding=0)
-        self.wave_reference = self.wave_plot.plot(pen=pg.mkPen("#7799be", width=2))
-        self.wave_shifted = self.wave_plot.plot(pen=pg.mkPen("#40d3cb", width=2))
-        self.wave_sum = self.wave_plot.plot(pen=pg.mkPen("#f1c76b", width=3))
-        control_info.addSpacing(12)
-        legend = QLabel('<span style="color:#7799be">━━</span> 0° reference &nbsp;&nbsp; '
-                        '<span style="color:#40d3cb">━━</span> Shifted &nbsp;&nbsp; '
-                        '<span style="color:#f1c76b">━━</span> Sum')
-        legend.setObjectName("controlDetail")
-        control_info.addWidget(legend)
-        wave_explanation = QLabel("How two equal signals add at the requested phase difference: "
-                                  "0° doubles the amplitude (full reinforcement), 180° cancels completely.")
-        wave_explanation.setObjectName("controlDetail")
-        wave_explanation.setWordWrap(True)
-        control_info.addWidget(wave_explanation)
-        control_info.addWidget(self.wave_plot, 1)
-        control_layout.addLayout(control_info, 2)
-        self.plot_tabs.addTab(control_tab, "Test phase settings")
+        self.control_tab = control_tab
+        control_layout = QVBoxLayout(control_tab)
+        control_layout.setContentsMargins(32, 24, 32, 24)
+        control_layout.setSpacing(18)
+        control_info = QLabel("<b>Test attenuation settings</b><br>Choose the attenuation you want <i>in addition to</i> the insertion loss "
+                              "(control word 0 = 0 dB). The app calculates the control word from the fitted 4th-order polynomial model, "
+                              "sets it and measures the result.<br>Drag the slider and release, or type a value and press Set and measure.")
+        control_info.setWordWrap(True)
+        control_info.setStyleSheet("font-size: 16px;")
+        control_layout.addWidget(control_info)
+        self.sweep_fit_label = QLabel("10-sweep model: not available")
+        self.sweep_fit_label.setWordWrap(True)
+        control_layout.addWidget(self.sweep_fit_label)
+        target_row = QHBoxLayout()
+        target_row.addWidget(QLabel("Requested attenuation:"))
+        target_row.addWidget(self.target_box)
+        target_row.addWidget(self.measure_button)
+        target_row.addStretch()
+        control_layout.addLayout(target_row)
+        control_layout.addWidget(self.target_slider)
+        control_layout.addWidget(self.word_label)
+        control_layout.addWidget(self.control_result)
+        control_layout.addStretch()
+        self.plot_tabs.addTab(control_tab, "Test attenuation")
         introduction = QWidget()
         intro_layout = QVBoxLayout(introduction)
         intro_layout.setContentsMargins(32, 30, 32, 30)
         intro_layout.setSpacing(20)
         intro = QLabel(
             "<h2>What does this app do?</h2>"
-            "<p>This app measures how your PE44820 phase shifter behaves at a frequency you choose.</p>"
-            "<p>It uses the NanoVNA to measure phase and gain while the ESP32 changes the phase shifter’s settings.</p>"
-            "<p>The measurements show how much each setting changes the phase and how much signal is lost "
-            "through the phase shifter.</p>"
-            "<p>From repeated measurements, the app builds a model of the phase response as a fitted equation, "
-            "<b>y = ax + b</b>. It also saves a lookup table of measured phase and gain for the settings.</p>"
-            "<p><b>Why do this?</b> The model and measurements can help us later control the phase shifter "
-            "remotely, choosing a setting that produces the phase shift we want.</p>"
-            "<p><b>What you need:</b> a NanoVNA V2, an ESP32 connected to the phase shifter, "
-            "and the appropriate RF cables.</p>"
-            "<p><b>Check the connections:</b> Connect the NanoVNA and ESP32 to the computer.</p>"
-            "<p>At the top right, both device names should appear in green and say ‘detected’ before you measure.</p>"
-            "<p>Red means the app cannot uniquely identify that device; check its USB connection.</p>"
-            "<p>Detection confirms a USB port was found, but does not verify the RF wiring or communication.</p>"
+            "<p>This app measures your PE43702 attenuator at a frequency you choose.</p>"
+            "<p>The NanoVNA measures gain while the ESP32 changes the attenuation setting.</p>"
+            "<p>First measure the THROUGH reference with only the RF cables and adapter. "
+            "Then connect the attenuator and run the 128-setting sweep.</p>"
+            "<p>Gain is referenced to the THROUGH connection.</p>"
+            "<p><b>What you need:</b> a NanoVNA V2, ESP32, PE43702 module and RF cables.</p>"
+            "<p>Connect both devices to the computer and check the indicators at the top right.</p>"
             "<p><b>Next:</b> Move to the THROUGH reference tab.</p>"
         )
         intro.setWordWrap(True)
@@ -622,22 +536,21 @@ class Window(QMainWindow):
         module_layout = QVBoxLayout(module_intro)
         module_layout.setContentsMargins(32, 24, 32, 24)
         module_text = QLabel(
-            "<h2>About the phase shifter</h2>"
-            "<p>The WYDZ-PE44820 is a module that changes the phase of an RF signal passing between its two SMA connectors.</p>"
-            "<p>Different control settings produce different phase shifts. The module also reduces the signal level; this is called insertion loss.</p>"
-            "<p>In this setup, an ESP32 controls the module and the NanoVNA measures how it responds. "
-            "The app uses those measurements to build a model for this particular module and frequency.</p>"
+            "<h2>About the attenuator</h2>"
+            "<p>The PE43702 module reduces the level of an RF signal passing between its SMA connectors.</p>"
+            "<p>It has 128 settings from 0 to 31.75 dB in 0.25 dB steps; the module also has insertion loss.</p>"
+            "<p>The ESP32 controls the module and the NanoVNA measures its response.</p>"
             "<p><b>Next:</b> Open the Start here tab.</p>"
         )
         module_text.setWordWrap(True)
         module_text.setStyleSheet("font-size: 20px;")
         module_layout.addWidget(module_text)
         module_picture = QLabel()
-        module_picture.setPixmap(QPixmap(str(ASSET_DIR / "doc" / "phase-shifter.jpg")).scaled(650, 420, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        module_picture.setPixmap(QPixmap(str(ASSET_DIR / "doc" / "Attenuator" / "DigitalAttenuator.png")).scaled(650, 420, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
         pictures = QHBoxLayout()
         pictures.setSpacing(40)
         pictures.addWidget(module_picture, alignment=Qt.AlignmentFlag.AlignTop)
-        pictures.addWidget(StationDiagram(), alignment=Qt.AlignmentFlag.AlignTop)
+
         pictures.addStretch()
         module_layout.addLayout(pictures)
         module_layout.addStretch()
@@ -646,9 +559,8 @@ class Window(QMainWindow):
         module_scroll.setWidget(module_intro)
         self.plot_tabs.insertTab(0, module_scroll, "Intro")
         self.plot_tabs.setCurrentWidget(module_scroll)
-        self.plot_tabs.currentChanged.connect(lambda _: self.update_phase_selection(self.selector.angle))
         for plot in (self.gain_plot, self.phase_plot, self.reference_gain_plot,
-                     self.reference_phase_plot, self.repeat_plot, self.repeat_phase_plot):
+                     self.reference_phase_plot, self.repeat_plot, self.error_plot):
             plot.setBackground("#101a27")
             plot.setMouseEnabled(x=False, y=False)
             plot.setMenuEnabled(False)
@@ -658,7 +570,7 @@ class Window(QMainWindow):
                 plot.getPlotItem().getAxis(axis).setPen(pg.mkPen("#60768c"))
                 plot.getPlotItem().getAxis(axis).setTextPen(pg.mkPen("#aebfd0"))
 
-        title = QLabel("PE44820 Characterization")
+        title = QLabel("PE43702 Characterization")
         title.setObjectName("title")
         byline = QLabel("By HB9IIU")
         byline.setObjectName("byline")
@@ -683,7 +595,7 @@ class Window(QMainWindow):
         results_layout.addWidget(self.table)
         self.results_panel = results
         self.plot_tabs.currentChanged.connect(
-            lambda _: self.results_panel.setVisible(self.plot_tabs.currentWidget() not in (module_scroll, intro_scroll, control_tab))
+            lambda _: self.results_panel.setVisible(self.plot_tabs.currentWidget() not in (module_scroll, intro_scroll, control_tab, repeat_plots))
         )
         self.results_panel.setVisible(False)
         splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -742,7 +654,7 @@ class Window(QMainWindow):
         self.sweep_rows = []
         self.sweep_frequency_hz = None
         self.sweep_normalized = False
-        self.repeat_rows = [[] for _ in range(10)]
+        self.repeat_rows = [[] for _ in range(RUNS)]
         self.port_timer = QTimer(self)
         self.port_timer.timeout.connect(self.update_vna_indicator)
         self.port_timer.start(3000)
@@ -753,64 +665,28 @@ class Window(QMainWindow):
             self.load_sweep_csv()
         if REPEATABILITY_FILE.exists():
             self.load_repeatability_csv()
-        self.update_phase_selection(0)
+        self.update_model_view()
         self.center.valueChanged.connect(self.update_data_summary)
         self.span.valueChanged.connect(self.update_data_summary)
+        self.center.valueChanged.connect(self.update_model_view)
         self.update_data_summary()
 
     def update_data_summary(self):
         center = round(self.center.value() * 1e6)
         span = round(self.span.value() * 1e6)
-        ok, other, missing = "#74e3a2", "#ffc86b", "#ff8c8c"
-
-        def item(name, color, detail=""):
-            return f'<span style="color:{color}">{name} {"✓" if color == ok else "✗"}{detail}</span>'
-
         if self.reference_settings is None:
-            through = item("THROUGH reference", missing, " none saved")
+            reference = '<span style="color:#ff8c8c">THROUGH reference: none saved</span>'
         elif self.reference_settings != (center, span):
-            saved_center, saved_span = self.reference_settings
-            through = item("THROUGH reference", other, f" saved for {saved_center / 1e6:.3f} MHz · span {saved_span / 1e6:.3f} MHz")
+            reference = '<span style="color:#ffc86b">THROUGH reference: frequency settings differ</span>'
         else:
-            through = item("THROUGH reference", ok)
-
+            reference = '<span style="color:#74e3a2">THROUGH reference ✓</span>'
         try:
-            with SWEEP_FILE.open(encoding="utf-8-sig", newline="") as file:
-                first = next(csv.DictReader(file))
-            lookup_hz = int(first["frequency_hz"])
-            lookup_through = first["gain_reference"] == "through"
-        except (OSError, StopIteration, KeyError, ValueError):
-            lookup_hz = None
-        try:
-            with CALIBRATION_FILE.open(encoding="utf-8") as file:
-                model_hz = int(json.load(file)["frequency_hz"])
-        except (OSError, KeyError, TypeError, ValueError):
-            model_hz = None
-
-        if lookup_hz is None:
-            lookup = item("Lookup table", missing, " none saved")
-        elif lookup_hz != center:
-            lookup = item("Lookup table", other, f" saved for {lookup_hz / 1e6:.3f} MHz")
-        elif not lookup_through:
-            lookup = item("Lookup table", other, " not THROUGH-normalized")
-        else:
-            lookup = item("Lookup table", ok)
-        if model_hz is None:
-            model = item("Model", missing, " none saved")
-        elif model_hz != center:
-            model = item("Model", other, f" saved for {model_hz / 1e6:.3f} MHz")
-        else:
-            model = item("Model", ok)
-        if lookup_hz == center and model_hz == center and lookup_through:
-            try:
-                self.model_selection(0)
-            except ValueError:
-                lookup = item("Lookup table", missing, " invalid")
-                model = item("Model", missing, " invalid")
-
-        separator = '<span style="color:#486276">   |   </span>'
-        self.data_summary.setText(separator.join((
-            f"Selected: {center / 1e6:.3f} MHz · span {span / 1e6:.3f} MHz", through, lookup, model)))
+            self.load_model()
+            model = '<span style="color:#74e3a2">Model ✓</span>'
+        except ValueError as error:
+            color = "#ffc86b" if CALIBRATION_FILE.exists() else "#ff8c8c"
+            model = f'<span style="color:{color}">{error}</span>'
+        self.data_summary.setText(f'Selected: {center / 1e6:.3f} MHz · span {span / 1e6:.3f} MHz   |   {reference}   |   {model}')
 
     def update_vna_indicator(self):
         if self.worker is not None and self.worker.isRunning():
@@ -823,49 +699,72 @@ class Window(QMainWindow):
                 descriptions.append(f'<span style="color:#ff8c8c">{error}</span>')
         self.vna_indicator.setText("     |     ".join(descriptions))
 
-    def model_selection(self, angle):
+    def load_model(self):
+        """Return (calibration, measured attenuation per word) for the selected frequency."""
+        if not CALIBRATION_FILE.exists() or not LOOKUP_FILE.exists():
+            raise ValueError("Model: none saved")
         try:
             with CALIBRATION_FILE.open(encoding="utf-8") as file:
                 model = json.load(file)
-            equation = model["phase_equation"]
-            slope = float(equation["slope"])
-            intercept = float(equation["intercept_degrees"])
-            frequency = round(self.center.value() * 1e6)
-            if model["frequency_hz"] != frequency or not math.isfinite(slope) or not math.isfinite(intercept) or abs(slope) < 1e-9:
-                raise ValueError("Model is invalid or for a different frequency.")
-            with SWEEP_FILE.open(encoding="utf-8", newline="") as file:
+            frequency = int(model["frequency_hz"])
+            with LOOKUP_FILE.open(encoding="utf-8", newline="") as file:
                 rows = list(csv.DictReader(file))
-            if len(rows) != 256 or any(int(row["control_word"]) != i or int(row["frequency_hz"]) != frequency or row["gain_reference"] != "through" or not math.isfinite(float(row["gain_db"])) for i, row in enumerate(rows)):
-                raise ValueError("Lookup table is invalid or for a different frequency.")
-            rms = float(equation.get("rms_fit_error_degrees", "nan"))
-            word = min(range(256), key=lambda n: abs((slope * (n * 360 / 256) + intercept - angle + 180) % 360 - 180))
-            return word, slope, intercept, float(rows[word]["gain_db"]), rms
-        except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
-            raise ValueError("Build a model at the selected frequency to create a valid equation and lookup table.") from error
+            attenuation = [float(row["attenuation_db"]) for row in rows]
+            if (len(rows) != WORDS or not all(map(math.isfinite, attenuation))
+                    or any(int(row["control_word"]) != i or int(row["frequency_hz"]) != frequency for i, row in enumerate(rows))):
+                raise ValueError
+            model["insertion_loss_db"] = float(model["insertion_loss_db"])
+            model["polynomial"] = [float(c) for c in model["polynomial"]]
+            model["rms_fit_error_db"] = float(model["rms_fit_error_db"])
+            if len(model["polynomial"]) != POLYNOMIAL_ORDER + 1 or not all(map(math.isfinite, model["polynomial"])):
+                raise ValueError
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise ValueError("Model: invalid files") from error
+        if frequency != round(self.center.value() * 1e6):
+            raise ValueError(f"Model: saved for {frequency / 1e6:.3f} MHz")
+        return model, attenuation
 
-    def update_phase_selection(self, angle):
-        self.selected_phase_label.setText(f"Requested phase   {round(angle) % 360}°")
-        self.measured_phase_label.setText("Measured phase: —")
-        self.update_wave_plot(angle)
+    def update_model_view(self):
+        """Refresh everything that depends on the saved model."""
         try:
-            word, slope, intercept, gain, rms = self.model_selection(angle)
-        except ValueError:
-            self.model_label.setText("Phase model: — (build a model at this frequency)")
-            self.word_label.setText("Control word: —")
-            self.control_result.setText("Lookup insertion loss   —\nMeasured insertion loss   —")
-            return
-        predicted = (slope * word * 360 / 256 + intercept) % 360
-        self.model_label.setText(f"Phase model: slope {slope:.4f} · offset {intercept:+.2f}° · RMS fit error {rms:.2f}°")
-        self.word_label.setText(f"Control word: {word}  |  model: {predicted:.1f}°")
-        self.control_result.setText(f"Lookup insertion loss   {-gain:.2f} dB\nMeasured insertion loss   —")
+            model, attenuation = self.load_model()
+        except ValueError as error:
+            self.model_label.setText(f"{error} — build a model at the selected frequency.")
+            self.sweep_fit_label.setText(f"10-sweep model: {error}")
+            self.error_curve.clear()
+        else:
+            equation = format_polynomial(model["polynomial"])
+            self.model_label.setText(
+                f"Insertion loss {model['insertion_loss_db']:.2f} dB · range {attenuation[-1]:.2f} dB\n"
+                f"Model used for testing: {equation}   (RMS fit error {model['rms_fit_error_db']:.3f} dB)")
+            self.sweep_fit_label.setText(
+                f"10-sweep model at {model['frequency_hz'] / 1e6:.3f} MHz   (x = nominal, y = relative attenuation, dB)\n"
+                f"{equation}\nRMS fit error {model['rms_fit_error_db']:.3f} dB")
+            nominal = np.arange(WORDS) * 0.25
+            self.error_curve.setData(nominal, np.array(attenuation) - nominal)
+            maximum = round(max(attenuation), 2)
+            self.target_box.setMaximum(maximum)
+            self.target_slider.setMaximum(round(maximum * 100))
+        self.set_target_from_box(self.target_box.value())
 
-    def update_wave_plot(self, angle):
-        x = np.linspace(0, 360, 361)
-        reference = np.sin(np.radians(x))
-        shifted = np.sin(np.radians(x + angle))
-        self.wave_reference.setData(x, reference)
-        self.wave_shifted.setData(x, shifted)
-        self.wave_sum.setData(x, reference + shifted)
+    def select_word(self, target):
+        """Choose the control word whose polynomial prediction is closest to the target."""
+        model, _ = self.load_model()
+        predicted = np.polyval(model["polynomial"], np.arange(WORDS) * 0.25)
+        word = int(np.abs(predicted - target).argmin())
+        return word, float(predicted[word])
+
+    def set_target_from_box(self, value):
+        self.target_slider.blockSignals(True)
+        self.target_slider.setValue(round(value * 100))
+        self.target_slider.blockSignals(False)
+        try:
+            word, expected = self.select_word(value)
+        except ValueError:
+            self.word_label.setText("Control word: —  (no model for this frequency)")
+        else:
+            self.word_label.setText(f"Control word: {word}  (nominal {word * 0.25:.2f} dB)  ·  model predicts {expected:.2f} dB")
+        self.control_result.setText("Measured attenuation: —")
 
     def start_control_measurement(self):
         settings = (round(self.center.value() * 1e6), round(self.span.value() * 1e6))
@@ -874,16 +773,15 @@ class Window(QMainWindow):
         if self.reference is None or settings != self.reference_settings:
             QMessageBox.warning(self, "THROUGH reference required", "Set a THROUGH reference for these frequency settings.")
             return
-        angle = self.selector.angle
+        target = self.target_box.value()
         try:
-            word, _, _, self.control_lookup_gain, _ = self.model_selection(angle)
+            word, _ = self.select_word(target)
         except ValueError as error:
-            QMessageBox.warning(self, "Model required", str(error))
+            QMessageBox.warning(self, "Model required", f"{error}. Build a model at the selected frequency.")
             return
-        self.control_requested_angle = angle
+        self.control_requested = target
         self.set_controls_enabled(False)
-        self.selector.measured_text = "Measuring…"
-        self.selector.update()
+        self.control_result.setText("Measuring…")
         self.status.setText(f"Setting word {word} and measuring…")
         self.worker = ControlMeasurement(*settings, word)
         self.worker.result.connect(self.show_control_measurement)
@@ -893,62 +791,31 @@ class Window(QMainWindow):
 
     def show_control_measurement(self, result):
         baseline, measurement = result
-        phase = (measurement[2] - baseline[2]) % 360
-        gain = measurement[1] - self.reference[CENTER_INDEX][1]
-        self.selector.measured_text = f"{phase:.1f}°"
-        self.selector.update()
-        phase_error = (phase - self.control_requested_angle + 180) % 360 - 180
-        self.measured_phase_label.setText(f"Measured phase: {phase:.1f}°  (error {phase_error:+.1f}°)")
-        self.control_result.setText(f"Lookup insertion loss   {-self.control_lookup_gain:.2f} dB\n"
-                                    f"Measured insertion loss   {-gain:.2f} dB\n"
-                                    f"Difference   {self.control_lookup_gain - gain:+.2f} dB")
-        self.status.setText("Phase control measurement complete")
+        attenuation = baseline[1] - measurement[1]
+        total_loss = self.reference[CENTER_INDEX][1] - measurement[1]
+        self.control_result.setText(f"Measured attenuation: {attenuation:.2f} dB  (error {attenuation - self.control_requested:+.2f} dB)\n"
+                                    f"Total loss including insertion loss: {total_loss:.2f} dB")
+        self.status.setText("Attenuation measurement complete")
 
     def load_repeatability_csv(self):
         try:
             with open(REPEATABILITY_FILE, newline="", encoding="utf-8-sig") as file:
                 raw = list(csv.DictReader(file))
-            if len(raw) != 2560:
+            if len(raw) != RUNS * WORDS:
                 raise ValueError("Expected 10 complete sweeps")
-            runs = [[] for _ in range(10)]
-            frequency = None
-            reference = None
-            for index, row in enumerate(raw):
-                run = int(row["run"]) - 1
-                word = int(row["control_word"])
-                f = int(row["frequency_hz"])
-                gain = float(row["gain_db"])
-                phase = float(row["raw_phase_deg"])
-                ref = row["gain_reference"]
-                if (run != index // 256 or word != index % 256 or
-                        not math.isfinite(gain) or not math.isfinite(phase) or
-                        ref not in ("through", "uncalibrated")):
-                    raise ValueError("Invalid repeatability data")
-                if frequency is None:
-                    frequency, reference = f, ref
-                if f != frequency or ref != reference:
-                    raise ValueError("Inconsistent repeatability data")
-                runs[run].append((word, gain, phase))
+            gains = np.array([float(row["gain_db"]) for row in raw]).reshape(RUNS, WORDS)
+            if not np.isfinite(gains).all():
+                raise ValueError("Invalid repeatability data")
         except (OSError, ValueError, TypeError, KeyError) as error:
             self.status.setText(f"Could not load repeatability data: {error}")
             return
-        self.repeat_rows = runs
-        for run in range(10):
-            self.update_repeat_curves(run)
-        self.repeat_plot.enableAutoRange()
-        self.repeat_phase_plot.enableAutoRange()
-        self.repeat_plot.setTitle(f"Gain repeatability — 10 sweeps at {frequency / 1e6:.3f} MHz")
-        self.repeat_phase_plot.setTitle(f"Phase repeatability relative to word 0 — 10 sweeps at {frequency / 1e6:.3f} MHz")
+        self.plot_repeatability(gains)
 
-    def update_repeat_curves(self, run):
-        rows = self.repeat_rows[run]
-        if not rows:
-            return
-        x = [row[0] * 360 / 256 for row in rows]
-        phases = np.degrees(np.unwrap(np.radians([row[2] for row in rows])))
-        phases -= phases[0]
-        self.repeat_curves[run].setData(x, [row[1] for row in rows])
-        self.repeat_phase_curves[run].setData(x, phases)
+    def plot_repeatability(self, gains):
+        average = 20 * np.log10(np.mean(10 ** (gains / 20), axis=0))
+        nominal = np.arange(WORDS) * 0.25
+        for curve, run in zip(self.repeat_curves, gains):
+            curve.setData(nominal, run - average)
 
     def save_reference_file(self):
         try:
@@ -997,9 +864,9 @@ class Window(QMainWindow):
             with tempfile.NamedTemporaryFile(mode="w", newline="", encoding="utf-8", dir=SWEEP_FILE.parent, delete=False) as file:
                 temporary = Path(file.name)
                 writer = csv.writer(file)
-                writer.writerow(["frequency_hz", "control_word", "nominal_phase_deg", "gain_db", "phase_relative_to_word_0_deg", "gain_reference"])
+                writer.writerow(["frequency_hz", "control_word", "nominal_attenuation_db", "gain_db", "gain_reference"])
                 for word, gain, relative in self.sweep_rows:
-                    writer.writerow([self.sweep_frequency_hz, word, word * 360 / 256, gain, relative,
+                    writer.writerow([self.sweep_frequency_hz, word, word * 0.25, gain,
                                      "through" if self.sweep_normalized else "uncalibrated"])
             os.replace(temporary, SWEEP_FILE)
         except OSError as error:
@@ -1014,14 +881,14 @@ class Window(QMainWindow):
         try:
             with open(SWEEP_FILE, newline="", encoding="utf-8-sig") as file:
                 raw = list(csv.DictReader(file))
-            if len(raw) != 256:
-                raise ValueError("Expected 256 sweep points")
+            if len(raw) != 128:
+                raise ValueError("Expected 128 sweep points")
             rows = []
             for index, row in enumerate(raw):
                 word = int(row["control_word"])
                 frequency = int(row["frequency_hz"])
                 gain = float(row["gain_db"])
-                relative = float(row["phase_relative_to_word_0_deg"])
+                relative = float(row.get("phase_relative_to_word_0_deg", 0))
                 reference = row["gain_reference"]
                 if (word != index or not math.isfinite(gain) or not math.isfinite(relative)
                         or reference not in ("through", "uncalibrated")):
@@ -1036,13 +903,13 @@ class Window(QMainWindow):
         self.sweep_normalized = rows[0][4] == "through"
         self.sweep_rows = [(word, gain, relative) for word, _, gain, relative, _ in rows]
         self.table.setRowCount(0)
-        self.table.setColumnCount(4)
-        self.table.setHorizontalHeaderLabels(["Control word", "Nominal (°)", "Gain (dB)", "Relative phase (°)"])
+        self.table.setColumnCount(3)
+        self.table.setHorizontalHeaderLabels(["Control word", "Nominal (dB)", "Gain (dB)"])
         for word, gain, relative in self.sweep_rows:
             self.table.insertRow(word)
-            for column, value in enumerate((str(word), f"{word * 360 / 256:.2f}", f"{gain:.2f}", f"{relative:.2f}")):
+            for column, value in enumerate((str(word), f"{word * 0.25:.2f}", f"{gain:.2f}")):
                 self.table.setItem(word, column, QTableWidgetItem(value))
-        x = [word * 360 / 256 for word, _, _ in self.sweep_rows]
+        x = [word * 0.25 for word, _, _ in self.sweep_rows]
         self.gain_curve.setData(x, [gain for _, gain, _ in self.sweep_rows])
         self.phase_curve.setData(x, np.degrees(np.unwrap(np.radians([phase for _, _, phase in self.sweep_rows]))))
         self.gain_plot.enableAutoRange()
@@ -1059,17 +926,22 @@ class Window(QMainWindow):
         if self.reference is not None and settings != self.reference_settings:
             QMessageBox.warning(self, "Reference mismatch", "Set a new THROUGH reference for these frequency settings.")
             return
+        if self.reference[CENTER_INDEX][1] < -40:
+            QMessageBox.warning(self, "Weak THROUGH reference", f"The saved THROUGH gain at the center frequency is {self.reference[CENTER_INDEX][1]:.1f} dB. Check the NanoVNA connections and measure the THROUGH reference again before sweeping.")
+            return
+        if not self.confirm_measurement("Attenuation sweep", "Connect the attenuator between NanoVNA CH0 and CH1 using the same RF cables as the THROUGH reference.\n\nThis replaces the saved attenuator sweep.", (SWEEP_FILE,)):
+            return
         self.set_controls_enabled(False)
         self.table.clearContents()
         self.plot_tabs.setCurrentWidget(self.sweep_tab)
         self.table.setRowCount(0)
-        self.table.setColumnCount(4)
-        self.table.setHorizontalHeaderLabels(["Control word", "Nominal (°)", "Gain (dB)", "Relative phase (°)"])
+        self.table.setColumnCount(3)
+        self.table.setHorizontalHeaderLabels(["Control word", "Nominal (dB)", "Gain (dB)"])
         self.sweep_first_phase = None
         self.sweep_rows = []
         self.sweep_frequency_hz = settings[0]
         self.sweep_normalized = self.reference is not None
-        self.start_progress(256)
+        self.start_progress(128)
         self.gain_curve.clear()
         self.phase_curve.clear()
         self.gain_plot.enableAutoRange()
@@ -1077,7 +949,7 @@ class Window(QMainWindow):
         self.worker = PhaseSweep(*settings)
         self.worker.point.connect(self.show_sweep_point)
         self.worker.failed.connect(self.show_error)
-        self.worker.complete.connect(lambda: self.status.setText("Single sweep complete"))
+        self.worker.complete.connect(self.save_sweep_csv)
         self.worker.finished.connect(self.enable_controls)
         self.worker.start()
 
@@ -1091,27 +963,23 @@ class Window(QMainWindow):
         if self.reference is not None and settings != self.reference_settings:
             QMessageBox.warning(self, "Reference mismatch", "Set a new THROUGH reference for these frequency settings.")
             return
+        if self.reference[CENTER_INDEX][1] < -40:
+            QMessageBox.warning(self, "Weak THROUGH reference", "Check the NanoVNA connections and measure the THROUGH reference again.")
+            return
         if not self.confirm_measurement(
                 "Build model",
-                "Connect the phase shifter between NanoVNA CH0 and CH1, using the same RF cables as for the THROUGH reference.\n\n"
-                "This runs 10 sweeps of all 256 settings and replaces the saved lookup table and model.",
-                (SWEEP_FILE, CALIBRATION_FILE)):
+                "Connect the attenuator between NanoVNA CH0 and CH1, using the same RF cables as for the THROUGH reference.\n\n"
+                "This runs 10 sweeps of all 128 settings and replaces the saved lookup table and model.",
+                (LOOKUP_FILE, CALIBRATION_FILE)):
             return
         self.set_controls_enabled(False)
-        self.repeat_rows = [[] for _ in range(10)]
+        self.repeat_rows = [[] for _ in range(RUNS)]
         self.sweep_frequency_hz = settings[0]
-        self.sweep_normalized = self.reference is not None
-        self.start_progress(2560)
+        self.start_progress(RUNS * WORDS)
         for curve in self.repeat_curves:
             curve.clear()
-        for curve in self.repeat_phase_curves:
-            curve.clear()
-        self.repeat_plot.enableAutoRange()
-        self.repeat_phase_plot.enableAutoRange()
-        self.repeat_plot.setTitle(f"Gain repeatability — 10 sweeps at {settings[0] / 1e6:.3f} MHz")
-        self.repeat_phase_plot.setTitle(f"Phase repeatability relative to word 0 — 10 sweeps at {settings[0] / 1e6:.3f} MHz")
         self.plot_tabs.setCurrentWidget(self.repeat_tab)
-        self.status.setText("Starting repeatability test…")
+        self.status.setText("Starting model sweeps…")
         self.worker = RepeatabilitySweep(*settings)
         self.worker.point.connect(self.show_repeat_point)
         self.worker.failed.connect(self.show_error)
@@ -1120,70 +988,50 @@ class Window(QMainWindow):
         self.worker.start()
 
     def show_repeat_point(self, run, word, measurement):
-        _, gain, phase = measurement
-        if self.reference is not None:
-            gain -= self.reference[CENTER_INDEX][1]
-        self.repeat_rows[run].append((word, gain, phase))
-        self.update_repeat_curves(run)
-        self.status.setText(f"Repeatability: sweep {run + 1}/10, setting {word + 1}/256")
-        self.update_progress(run * 256 + word + 1)
+        gain = measurement[1] - self.reference[CENTER_INDEX][1]
+        self.repeat_rows[run].append(gain)
+        self.status.setText(f"Build model: sweep {run + 1}/{RUNS}, setting {word + 1}/{WORDS}")
+        self.update_progress(run * WORDS + word + 1)
 
     def finish_repeatability(self):
-        if any(len(rows) != 256 for rows in self.repeat_rows):
-            self.show_error("Incomplete repeatability data")
+        if any(len(rows) != WORDS for rows in self.repeat_rows):
+            self.show_error("Incomplete model data")
             return
-        try:
-            with tempfile.NamedTemporaryFile(mode="w", newline="", encoding="utf-8", dir=REPEATABILITY_FILE.parent, delete=False) as file:
-                temp = Path(file.name)
-                writer = csv.writer(file)
-                writer.writerow(["frequency_hz", "run", "control_word", "gain_db", "raw_phase_deg", "gain_reference"])
-                for run, rows in enumerate(self.repeat_rows, 1):
-                    for word, gain, phase in rows:
-                        writer.writerow([self.sweep_frequency_hz, run, word, gain, phase,
-                                         "through" if self.sweep_normalized else "uncalibrated"])
-            os.replace(temp, REPEATABILITY_FILE)
-        except OSError as error:
-            self.show_error(f"Could not save repeatability data: {error}")
-            return
-        values = np.array([[10 ** (gain / 20) * np.exp(1j * np.radians(phase))
-                            for _, gain, phase in rows] for rows in self.repeat_rows])
-        average = np.mean(values, axis=0)
-        gain = 20 * np.log10(np.abs(average))
-        phase = np.degrees(np.unwrap(np.angle(average)))
-        phase -= phase[0]
-        self.sweep_rows = [(word, float(gain[word]), float((phase[word] + 180) % 360 - 180)) for word in range(256)]
-        if not self.save_sweep_csv():
-            return
-        x = np.arange(256) * 360 / 256
-        slope, intercept = np.polyfit(x, phase, 1)
-        rms = np.sqrt(np.mean((phase - (slope * x + intercept)) ** 2))
+        gains = np.array(self.repeat_rows)
+        average = 20 * np.log10(np.mean(10 ** (gains / 20), axis=0))
+        attenuation = average[0] - average
+        nominal = np.arange(WORDS) * 0.25
+        coefficients, rms = fit_polynomial(attenuation)
+        frequency = self.sweep_frequency_hz
         calibration = {
-            "frequency_hz": self.sweep_frequency_hz,
-            "measurement_runs": 10,
-            "lookup_table": SWEEP_FILE.name,
-            "phase_equation": {
-                "input": "nominal phase in degrees",
-                "output": "unwrapped phase relative to control word 0 in degrees",
-                "slope": float(slope),
-                "intercept_degrees": float(intercept),
-                "rms_fit_error_degrees": float(rms),
-            },
+            "frequency_hz": frequency,
+            "measurement_runs": RUNS,
+            "lookup_table": LOOKUP_FILE.name,
+            "insertion_loss_db": float(-average[0]),
+            "polynomial": coefficients,
+            "polynomial_note": "attenuation_db = polyval(polynomial, nominal_db), highest power first",
+            "rms_fit_error_db": rms,
         }
-        temp = None
         try:
-            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=CALIBRATION_FILE.parent, delete=False) as file:
-                temp = Path(file.name)
-                json.dump(calibration, file, indent=2, allow_nan=False)
-                file.write("\n")
-            os.replace(temp, CALIBRATION_FILE)
+            self.write_csv(REPEATABILITY_FILE, ["frequency_hz", "run", "control_word", "gain_db"],
+                           [[frequency, run + 1, word, gains[run, word]] for run in range(RUNS) for word in range(WORDS)])
+            self.write_csv(LOOKUP_FILE, ["frequency_hz", "control_word", "nominal_attenuation_db", "attenuation_db", "total_loss_db", "std_db"],
+                           [[frequency, word, nominal[word], attenuation[word], -average[word], gains[:, word].std()] for word in range(WORDS)])
+            CALIBRATION_FILE.write_text(json.dumps(calibration, indent=2, allow_nan=False) + "\n", encoding="utf-8")
         except (OSError, ValueError) as error:
-            if temp is not None:
-                temp.unlink(missing_ok=True)
-            self.show_error(f"Could not save phase equation: {error}")
+            self.show_error(f"Could not save the model: {error}")
             return
-        self.load_sweep_csv()
-        self.plot_tabs.setCurrentWidget(self.repeat_tab)
-        self.status.setText(f"10 sweeps saved — phase fit: y = {slope:.4f}x {intercept:+.2f}°; RMS {rms:.2f}°")
+        self.plot_repeatability(gains)
+        self.update_model_view()
+        self.status.setText(f"Model saved — {LOOKUP_FILE.name}")
+
+    @staticmethod
+    def write_csv(path, header, rows):
+        with tempfile.NamedTemporaryFile(mode="w", newline="", encoding="utf-8", dir=path.parent, delete=False) as file:
+            writer = csv.writer(file)
+            writer.writerow(header)
+            writer.writerows(rows)
+        os.replace(file.name, path)
 
     def show_sweep_point(self, word, measurement):
         _, gain, phase = measurement
@@ -1193,13 +1041,13 @@ class Window(QMainWindow):
         if self.reference is not None:
             gain -= self.reference[CENTER_INDEX][1]
         self.sweep_rows.append((word, gain, relative))
-        x = [item[0] * 360 / 256 for item in self.sweep_rows]
+        x = [item[0] * 0.25 for item in self.sweep_rows]
         self.gain_curve.setData(x, [item[1] for item in self.sweep_rows])
         self.phase_curve.setData(x, np.degrees(np.unwrap(np.radians([item[2] for item in self.sweep_rows]))))
         self.table.insertRow(word)
-        for column, text in enumerate((str(word), f"{word * 360 / 256:.2f}", f"{gain:.2f}", f"{relative:.2f}")):
+        for column, text in enumerate((str(word), f"{word * 0.25:.2f}", f"{gain:.2f}")):
             self.table.setItem(word, column, QTableWidgetItem(text))
-        self.status.setText(f"Measuring {word + 1}/256 — center frequency; " + ("THROUGH gain" if self.reference else "uncalibrated gain"))
+        self.status.setText(f"Measuring {word + 1}/128 — center frequency; " + ("THROUGH gain" if self.reference else "uncalibrated gain"))
         self.update_progress(word + 1)
 
     def start_progress(self, total):
@@ -1233,7 +1081,7 @@ class Window(QMainWindow):
             return
         if not self.confirm_measurement(
                 "THROUGH reference",
-                "Remove the phase shifter and connect NanoVNA CH0 directly to CH1 with the RF cables and adapter only.\n\n"
+                "Remove the attenuator and connect NanoVNA CH0 directly to CH1 with the RF cables and adapter only.\n\n"
                 "This replaces the saved THROUGH reference.",
                 (REFERENCE_FILE,)):
             return
@@ -1253,7 +1101,7 @@ class Window(QMainWindow):
 
     def set_controls_enabled(self, enabled):
         for control in (self.sweep_button, self.repeat_button, self.through_button, self.center, self.span,
-                        self.selector, self.angle_box, self.measure_button):
+                        self.target_box, self.target_slider, self.measure_button):
             control.setEnabled(enabled)
 
     def enable_controls(self):
@@ -1284,17 +1132,6 @@ class Window(QMainWindow):
                                       QMessageBox.StandardButton.Cancel)
         return answer == QMessageBox.StandardButton.Yes
 
-    def sync_angle_box(self, angle):
-        self.angle_box.blockSignals(True)
-        self.angle_box.setValue(round(angle) % 360)
-        self.angle_box.blockSignals(False)
-
-    def set_angle_from_box(self, value):
-        self.selector.angle = float(value)
-        self.selector.measured_text = "—"
-        self.selector.update()
-        self.update_phase_selection(self.selector.angle)
-
     def save_reference(self, rows, settings):
         if any(not math.isfinite(gain) for _, gain, _ in rows):
             self.show_error("Invalid THROUGH reference signal.")
@@ -1312,21 +1149,20 @@ class Window(QMainWindow):
         self.reference_phase_curve.setData(frequencies, np.degrees(np.unwrap(np.radians([row[2] for row in self.reference]))))
 
     def show_measurement(self, rows):
-        self.table.setColumnCount(3)
-        self.table.setHorizontalHeaderLabels(["Frequency (MHz)", "Gain (dB)", "Phase (°)"])
+        self.table.setColumnCount(2)
+        self.table.setHorizontalHeaderLabels(["Frequency (MHz)", "Gain (dB)"])
         if self.reference is not None:
             rows = [(frequency, gain - ref_gain, (phase - ref_phase + 180) % 360 - 180)
                     for (frequency, gain, phase), (_, ref_gain, ref_phase) in zip(rows, self.reference)]
         self.table.setRowCount(len(rows))
         for row, (frequency, gain, phase) in enumerate(rows):
-            for column, text in enumerate((f"{frequency / 1e6:.3f}", f"{gain:.2f}", f"{phase:.2f}")):
+            for column, text in enumerate((f"{frequency / 1e6:.3f}", f"{gain:.2f}")):
                 self.table.setItem(row, column, QTableWidgetItem(text))
         self.status.setText("THROUGH normalized" if self.reference is not None else "Uncalibrated S21")
 
     def show_error(self, message):
         self.status.setText("Measurement failed")
-        self.selector.measured_text = "—"
-        self.selector.update()
+        self.control_result.setText("Measured attenuation: —")
         QMessageBox.warning(self, "Measurement failed", message)
 
     def closeEvent(self, event):
@@ -1340,7 +1176,7 @@ if __name__ == "__main__":
     if sys.platform == "win32":
         import ctypes
         # Own taskbar identity, so Windows shows the app icon instead of the Python icon.
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("HB9IIU.PE44820Characterization")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("HB9IIU.PE43702Characterization")
     app = QApplication(sys.argv)
     app.setWindowIcon(QIcon(str(ASSET_DIR / "doc" / "app.ico")))
     window = Window()

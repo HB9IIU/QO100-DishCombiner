@@ -1,0 +1,15 @@
+{
+  "frequency_hz": 2395000000,
+  "measurement_runs": 10,
+  "lookup_table": "attenuator_lookup_table.csv",
+  "insertion_loss_db": 2.8404599506761175,
+  "rms_fit_error_db": 0.05471988834489631,
+  "polynomial": [
+    -1.279854844727909e-05,
+    0.0005876876453027535,
+    -0.011277117301252552,
+    1.1072470200913662,
+    -0.06472129916197704
+  ],
+  "polynomial_note": "attenuation_db = polyval(polynomial, nominal_db), highest power first"
+}

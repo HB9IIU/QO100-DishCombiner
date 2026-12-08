@@ -2,10 +2,10 @@
 
 
 a = Analysis(
-    ['app.py'],
+    ['phaseShifter.py'],
     pathex=[],
     binaries=[],
-    datas=[('doc/phase-shifter.jpg', 'doc'), ('doc/app.ico', 'doc')],
+    datas=[('doc/PhaseShifter/phase-shifter.jpg', 'doc/PhaseShifter'), ('doc/app.ico', 'doc')],
     hiddenimports=[],
     hookspath=[],
     hooksconfig={},

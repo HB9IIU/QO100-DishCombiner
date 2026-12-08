@@ -22,4 +22,8 @@ dist/
 
 # Local only
 AGENTS.md
-doc/AliExpressData.pdf
+doc/PhaseShifter/AliExpressData.pdf
+
+# Third-party material
+doc/Attenuator/Attenuator/
+.DS_Store

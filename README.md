@@ -2,10 +2,14 @@
 
 Coherent combining of two transmitting dishes for the QO-100 (Es'hail-2) DATV uplink at 2.4 GHz.
 
-> **Work in progress.** The dish-combining system itself is not finished yet. What works today is the
-> **PE44820 phase-shifter characterization app** and the **ESP32 phase-shifter controller**. Together they can
-> measure, model and control a WYDZ-PE44820 module, and they can be used as they are for any other
-> application that needs a computer-controlled RF phase shifter.
+> **Work in progress.** The dish-combining system itself is not finished yet. What works today are two
+> independent tools, each with an ESP32-C6 controller and a NanoVNA characterization app:
+>
+> - **[PE44820 phase shifter](#phase-shifter-pe44820)**: set and measure RF phase
+> - **[PE43702 step attenuator](#step-attenuator-pe43702)**: set and measure RF level
+>
+> Both can be used as they are in any other application that needs a computer-controlled RF phase shifter
+> or attenuator.
 
 ## Objective
 
@@ -77,20 +81,23 @@ needs a little more drive; it does not reduce the transmitted power.
 
 | Part | Status |
 | --- | --- |
-| ESP32-C6 firmware controlling the PE44820 (serial mode) | Working |
-| Characterization app (NanoVNA V2 + ESP32): THROUGH reference, sweeps, model, test | Working |
+| ESP32-C6 firmware for the PE44820 phase shifter (serial mode) | Working |
+| Phase shifter characterization app: THROUGH reference, sweeps, model, test | Working |
+| ESP32-C6 firmware for the PE43702 attenuator (serial mode) | Working |
+| Attenuator characterization app: THROUGH reference, sweeps, model, test | Working |
 | Automatic phase optimization using the received QO-100 downlink | Planned |
 | Complete dual-dish station | Planned |
 
-![WYDZ-PE44820 phase shifter module](doc/phase-shifter.jpg)
+Both apps need a **NanoVNA V2** (S-A-A-2) for characterization. They use its binary USB protocol directly;
+calibration done in NanoVNA-Saver is *not* used. The controllers are built on an **ESP32-C6 SuperMini**
+([pinout](doc/pinout.png)). Each firmware controls one module; flash the one you need.
 
-## Hardware
+## Phase shifter (PE44820)
 
-- **WYDZ-PE44820** digital phase shifter module (8-bit, 1.40625° steps), set to **serial mode** with its DIP switch 10.
-- **ESP32-C6 SuperMini** (any ESP32 with native USB should work with small pin changes).
-- **NanoVNA V2** (S-A-A-2): only needed for characterization. The app uses its binary USB protocol directly;
-  calibration done in NanoVNA-Saver is *not* used.
-- A regulated **+5 V supply** for the phase shifter module.
+![WYDZ-PE44820 phase shifter module](doc/PhaseShifter/phase-shifter.jpg)
+
+**WYDZ-PE44820** digital phase shifter module (8-bit, 1.40625° steps), set to **serial mode** with its DIP
+switch 10, powered from a regulated **+5 V supply**.
 
 ### Wiring
 
@@ -103,9 +110,9 @@ needs a little more drive; it does not reduce the transmitted power.
 | — (regulated +5 V supply) | +5V |
 
 The supply and the ESP32 must share GND. Use 3.3 V GPIO signals, and leave 3.3V-IN disconnected when powering
-the module from 5 V. See [doc/connections.png](doc/connections.png) and [doc/pinout.png](doc/pinout.png).
+the module from 5 V. See [doc/connectionsShifter.png](doc/connectionsShifter.png).
 
-## Using the phase shifter from your own application
+### Serial commands
 
 The ESP32 appears as a USB serial port. Commands are plain ASCII lines terminated by `\n`:
 
@@ -130,13 +137,7 @@ with serial.Serial("COM46", 115200, timeout=2) as esp:
     print(esp.readline())       # b'OK 64\r\n'
 ```
 
-## Characterization app
-
-A Windows desktop app (Python, PyQt6) that measures the phase shifter with the NanoVNA while the ESP32 steps
-through the settings. It detects both devices automatically: the NanoVNA by its USB ID and the ESP32 by the
-`ID` reply above.
-
-Workflow:
+### App: `phaseShifter.py`
 
 1. **THROUGH reference**: connect the NanoVNA ports with the RF cables only (phase shifter removed).
 2. **Build model**: insert the phase shifter; the app runs 10 sweeps of all 256 settings and saves a lookup
@@ -146,49 +147,122 @@ Workflow:
 
 The *Phase sweep* tab is an optional single quick sweep; it does not save anything.
 
-### Example results (included)
+Example results for one module at **2406.5 MHz** are included (`through_reference.json`, `phase_sweep.csv`,
+`repeatability.csv`, `phase_calibration.json`): slope 1.0285, RMS fit error 1.71°, insertion loss 6.5–7.5 dB
+depending on the setting.
 
-The repository includes the author's measurement files for one module at **2406.5 MHz**
-(`through_reference.json`, `phase_sweep.csv`, `repeatability.csv`, `phase_calibration.json`).
-Phase model: slope 1.0285, RMS fit error 1.71°; insertion loss 6.5–7.5 dB depending on the setting.
-They describe *that* module and cable set: measure your own before relying on the results.
+## Step attenuator (PE43702)
+
+![PE43702 attenuator module](doc/Attenuator/DigitalAttenuator.png)
+
+**PE43702** digital step attenuator module (7-bit, 0.25 dB steps, 0–31.75 dB nominal), set to **serial mode**,
+powered from a regulated **+5 V supply**.
+
+### Wiring
+
+| ESP32-C6 | Attenuator module |
+| --- | --- |
+| GPIO 0 | CLK |
+| GPIO 1 | DATA |
+| GPIO 2 | LE |
+| GND | GND |
+| — (regulated +5 V supply) | 5V (P1) |
+
+P/S must be HIGH (serial) and all seven parallel inputs LOW. Share the supply ground with the ESP32 and leave
+the header's V+ pin unconnected. See [doc/connectionsAttenuator.png](doc/connectionsAttenuator.png).
+
+> **Serial format:** the module tested needs **16 bits** per update, LSB first: the attenuation word followed
+> by an address byte `0x00`. Some older PE43702 datasheets describe only 8 bits. With 8 bits, this module
+> reacted only to every 8th control word, one setting late.
+
+### Serial commands
+
+| Send | Reply | Meaning |
+| --- | --- | --- |
+| `0` … `127` | `OK <word>` | Set the attenuation word (nominal `word × 0.25` dB) |
+| `ID` | `PE43702-CTRL 1` | Identify the controller (firmware version 1) |
+| anything else | `ERROR` | Invalid command |
+
+Until it receives its first command, this firmware prints a welcome message every 2 seconds, so read lines
+until you see the reply you expect:
+
+```python
+import time
+import serial  # pip install pyserial
+
+with serial.Serial("COM46", 115200, timeout=2) as esp:
+    time.sleep(1)
+    esp.reset_input_buffer()
+    esp.write(b"40\n")          # 40 × 0.25 dB = 10 dB nominal
+    while (line := esp.readline().strip()) not in (b"OK 40", b"ERROR", b""):
+        pass
+    print(line)                 # b'OK 40'
+```
+
+### App: `attenuator.py`
+
+1. **THROUGH reference**: connect the NanoVNA ports with the RF cables only (attenuator removed).
+2. **Attenuation sweep**: optional single quick sweep of all 128 settings.
+3. **Build model**: 10 sweeps, averaged into a lookup table and a 4th-order polynomial model.
+4. **Test attenuation**: request a value in dB *in addition to* the insertion loss; the app uses the polynomial
+   to select the control word, sets it and measures the result.
+
+### Example results at 2395 MHz (included)
+
+| | Measured |
+| --- | --- |
+| Insertion loss (word 0) | 2.8 dB |
+| Real attenuation range | 29.5 dB (nominal 31.75 dB) |
+| Accuracy of nominal setting | within 0.5 dB up to 24 dB, 2.3 dB short at maximum |
+| Error using the polynomial model | 0.08 dB average, 0.2 dB maximum (calculated from the lookup table) |
+
+The files are `attenuator_through_reference.json`, `attenuator_characterization_sweep.csv`,
+`attenuator_repeatability.csv`, `attenuator_lookup_table.csv` and `attenuator_calibration.json`. The latter
+holds the polynomial coefficients (highest power first): `attenuation_db = polyval(coefficients, nominal_db)`.
+
+All example data describes one particular module and cable set: measure your own before relying on it.
 
 ## Getting started
 
 ### Firmware
 
-With [PlatformIO](https://platformio.org/): open the folder and run `pio run -t upload`.
+With [PlatformIO](https://platformio.org/), choose the controller you want:
 
-Or flash the prebuilt `firmware.factory.bin` from the [Releases](../../releases) page at offset `0x0`, e.g.
+```
+pio run -e phase-shifter-esp32-c6 -t upload
+pio run -e attenuator-esp32-c6 -t upload
+```
+
+A prebuilt phase shifter firmware is also on the [Releases](../../releases) page (flash at offset `0x0`):
 
 ```
 esptool --chip esp32c6 write_flash 0x0 PE44820-controller-esp32c6-factory.bin
 ```
 
-### App
+### Apps
 
-- **Windows:** download `PE44820-Characterization.exe` from the [Releases](../../releases) page. Measurement
-  files are saved next to the .exe.
-- **From source** (Python 3.11):
+From source (Python 3.11):
 
-  ```
-  python -m venv .venv
-  .venv\Scripts\activate
-  pip install -r requirements.txt
-  python app.py
-  ```
+```
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+python phaseShifter.py      # or: python attenuator.py
+```
 
-- **Build the .exe:** `pip install pyinstaller` then `pyinstaller PE44820-Characterization.spec`.
+The phase shifter app is also available as a Windows .exe on the [Releases](../../releases) page; build it
+yourself with `pip install pyinstaller` and `pyinstaller PE44820-Characterization.spec`.
 
 ## Repository layout
 
 | Path | Content |
 | --- | --- |
-| `app.py` | Characterization app |
-| `src/main.cpp`, `platformio.ini` | ESP32-C6 firmware |
-| `doc/` | Wiring, pinout, module documentation, app assets |
-| `*.json`, `*.csv` | Example measurement data (see above) |
-| `PE44820-Characterization.spec` | PyInstaller build file |
+| `phaseShifter.py`, `attenuator.py` | Characterization apps |
+| `src/main.cpp` | Phase shifter firmware |
+| `src/attenuator.cpp` | Attenuator firmware |
+| `platformio.ini` | One build environment per firmware |
+| `doc/` | Wiring, pinout, module photos, app assets |
+| `*.json`, `*.csv` | Example measurement data |
 
 ## Reference
 
