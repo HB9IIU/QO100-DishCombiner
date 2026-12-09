@@ -6,8 +6,8 @@ Coherent combining of two transmitting dishes for the QO-100 (Es'hail-2) DATV up
 >
 > - **[PE44820 phase shifter](#phase-shifter-pe44820)**: set and measure RF phase
 > - **[PE43702 step attenuator](#step-attenuator-pe43702)**: set and measure RF level
-> - **[Manual web control](#manual-web-control-dish-combiner)**: one ESP32-C6 serves a web page with an
->   attenuation slider, a phase slider and the live BATC QO-100 spectrum
+> - **[Dish combiner app](#dish-combiner-manual-control)**: one ESP32-C6 on USB and a PC app with an
+>   attenuation slider, a phase slider (with fine tune) and the live BATC QO-100 spectrum
 > - **[Live NanoVNA monitor](#live-monitor-monitorpy)**: continuous gain and phase readout
 >
 > The phase shifter and the attenuator can be used as they are in any other application that needs a
@@ -87,14 +87,15 @@ needs a little more drive; it does not reduce the transmitted power.
 | Phase shifter characterization app: THROUGH reference, sweeps, model, test | Working |
 | ESP32-C6 firmware for the PE43702 attenuator (serial mode) | Working |
 | Attenuator characterization app: THROUGH reference, sweeps, model, test | Working |
-| Manual web control (attenuation and phase sliders, BATC spectrum, level trend) | Working |
+| Dish combiner app over USB (sliders, BATC spectrum, level plot, NanoVNA test) | Working |
+| Dish combiner over Wi-Fi (web page) | Archive, not developed further |
 | Live NanoVNA gain and phase monitor | Working |
 | Automatic phase optimization using the received QO-100 downlink | Planned |
 | Complete dual-dish station | Planned |
 
 Both apps need a **NanoVNA V2** (S-A-A-2) for characterization. They use its binary USB protocol directly;
 calibration done in NanoVNA-Saver is *not* used. The controllers are built on an **ESP32-C6 SuperMini**
-([pinout](doc/pinout.png)). The phase shifter and attenuator firmwares each control one module; the web control firmware controls both.
+([pinout](doc/pinout.png)). The phase shifter and attenuator firmwares each control one module; the combiner firmware controls both.
 
 ## Phase shifter (PE44820)
 
@@ -226,38 +227,68 @@ holds the polynomial coefficients (highest power first): `attenuation_db = polyv
 
 All example data describes one particular module and cable set: measure your own before relying on it.
 
-## Manual web control (dish combiner)
+## Dish combiner (manual control)
 
-One ESP32-C6 controls **both** modules (same wiring as above) and serves a web page over Wi-Fi. Nothing is
-adjusted automatically: you move the sliders.
+One ESP32-C6 controls **both** modules (same wiring as above) and is connected by **USB** to the PC. The PC app
+`combiner.py` shows the controls. Nothing is adjusted automatically: you move the sliders.
 
-- **BATC spectrum** of the QO-100 wideband transponder, read by your browser from the BATC server (internet
-  needed). Every signal except the beacon shows its level **in dB against the beacon plateau**.
-- **Trend plot:** click a signal in the spectrum and its level against the beacon is plotted for the last
+```
+pio run -e combiner-usb-esp32-c6 -t upload
+python combiner.py
+```
+
+### What the app shows
+
+- **BATC spectrum** of the QO-100 wideband transponder, read from the public BATC server (internet needed).
+  Every signal except the beacon shows its level **in dB against the beacon plateau**.
+- **Level plot:** click a signal in the spectrum and its level against the beacon is plotted for the last
   2 minutes, which shows how a transmission changes while you adjust the sliders.
-- **Attenuation** slider (0 to 29.25 dB, in addition to the insertion loss) for path 1 and **phase** slider
-  (0 to 359°) for path 2. The ESP32 picks the control word from the measured models of the example data. After
-  a restart, attenuation is 0 and phase is 0°.
-- A green or red LED at the top shows whether the ESP32 answers.
+- **Attenuation** slider (in addition to the insertion loss) with a selectable range of 5 to 29 dB at its right
+  end (10 dB at the start), for a finer setting of small values.
+- **Phase** slider (0 to 359°) with a **fine tune** slider of ±15° around it. The fine tune returns to the middle
+  when the main slider moves. The phase shifter moves in steps of about 1.45°, so that is also the finest setting.
+- **Test with the NanoVNA** (a section you can open and close): with the NanoVNA on one path, press *Start
+  measuring*, then *Set zero here*, and move the slider of that path. The app shows the change the model expects,
+  the change measured and the difference. Choose *Attenuation path* or *Phase path* (the frequency of the
+  matching model is filled in). The NanoVNA is used only while measuring.
+- A **green or red LED** at the top shows whether the ESP32 is connected. At every connection both settings
+  start at 0.
 
-The page is at `http://dishcombiner.local` (or the IP address printed on the USB serial port every 5 seconds).
+The app reads the models from `attenuator_calibration.json` and `phase_calibration.json` (the files made by the
+two characterization apps, example data included). Without them the sliders are disabled, so nothing uncalibrated
+is ever sent. The examples describe one module and cable set: **characterize your own first.**
 
-Before building, create `include/wifi_credentials.h` (it is not in the repository, so your password stays
-private):
+### Serial commands of `combiner_usb.cpp`
+
+| Send | Reply | Meaning |
+| --- | --- | --- |
+| `A0` … `A127` | `OK A<n>` | Attenuator control word (nominal 0.25 dB per step) |
+| `P0` … `P255` | `OK P<n>` | Phase shifter control word (nominal 1.40625° per step) |
+| `ID` | `DISHCOMBINER-CTRL 1` | Identify the controller |
+| anything else | `ERROR` | Invalid command |
+
+### Wi-Fi version (archive)
+
+The first version, `src/combiner.cpp`, served the same controls and the BATC spectrum as a **web page from the
+ESP32 over Wi-Fi**. It does not work well next to a strong 2.4 GHz DATV transmitter, which disturbs the Wi-Fi
+link, so the USB version above replaced it. It is kept as an archive for later tests and is not developed further.
+
+| | USB version (`combiner.py`) | Wi-Fi version (`combiner.cpp`) |
+| --- | --- | --- |
+| Link to the ESP32 | USB cable | Wi-Fi |
+| Models | Read from the calibration files | Constants in the firmware, copied by hand |
+| Page | PC window (PyQt6) | Web page in any browser |
+| NanoVNA test, fine tune, slider range | Yes | No |
+
+To try it, create `include/wifi_credentials.h` (it is not in the repository, so your password stays private):
 
 ```cpp
 #define WIFI_SSID "your network"
 #define WIFI_PASSWORD "your password"
 ```
 
-```
-pio run -e combiner-esp32-c6 -t upload
-```
-
-The models are constants at the top of `src/combiner.cpp`, copied from the example `attenuator_calibration.json`
-(2395 MHz) and `phase_calibration.json` (2406.5 MHz). **They describe one particular module and cable set:**
-after characterizing your own, copy your coefficients there. There is no password on the web page, so use it only
-on a network you trust.
+then `pio run -e combiner-esp32-c6 -t upload` and open `http://dishcombiner.local`. There is no password on
+the web page, so use it only on a network you trust.
 
 ## Live monitor (`monitor.py`)
 
@@ -283,7 +314,7 @@ With [PlatformIO](https://platformio.org/), choose the controller you want:
 ```
 pio run -e phase-shifter-esp32-c6 -t upload
 pio run -e attenuator-esp32-c6 -t upload
-pio run -e combiner-esp32-c6 -t upload     # see Manual web control
+pio run -e combiner-usb-esp32-c6 -t upload     # see Dish combiner
 ```
 
 If several ports exist, add `--upload-port COMx`. A plain upload without `-e` flashes every environment in turn.
@@ -302,7 +333,7 @@ From source (Python 3.11):
 python -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
-python phaseShifter.py      # or: python attenuator.py, python monitor.py
+python phaseShifter.py      # or: python attenuator.py, python combiner.py, python monitor.py
 ```
 
 The phase shifter app is also available as a Windows .exe on the [Releases](../../releases) page; build it
@@ -313,10 +344,12 @@ yourself with `pip install pyinstaller` and `pyinstaller PE44820-Characterizatio
 | Path | Content |
 | --- | --- |
 | `phaseShifter.py`, `attenuator.py` | Characterization apps |
+| `combiner.py`, `spectrum.py` | Dish combiner app (USB) and its BATC spectrum |
 | `monitor.py` | Live NanoVNA gain and phase monitor |
 | `src/main.cpp` | Phase shifter firmware |
 | `src/attenuator.cpp` | Attenuator firmware |
-| `src/combiner.cpp` | Web control firmware (both modules, BATC spectrum) |
+| `src/combiner_usb.cpp` | Combiner firmware (both modules, USB serial) |
+| `src/combiner.cpp` | Wi-Fi web version of the combiner (archive) |
 | `platformio.ini` | One build environment per firmware |
 | `doc/` | Wiring, pinout, module photos, app assets |
 | `*.json`, `*.csv` | Example measurement data |
