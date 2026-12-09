@@ -118,9 +118,14 @@ CALIBRATION_FILE = APP_DIR / "phase_calibration.json"
 
 def set_phase(device, word):
     device.write(f"{word}\n".encode("ascii"))
-    reply = device.readline().decode("ascii", errors="replace").strip()
-    if reply != f"OK {word}":
-        raise RuntimeError(f"ESP32 response for {word}: {reply or 'timeout'}")
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        reply = device.readline().decode("ascii", errors="replace").strip()
+        if reply == f"OK {word}":
+            return
+        if reply == "ERROR":
+            raise RuntimeError(f"ESP32 rejected word {word}")
+    raise RuntimeError(f"ESP32 response for {word}: timeout")
 
 
 class Measurement(QThread):

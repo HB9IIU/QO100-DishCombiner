@@ -2,14 +2,16 @@
 
 Coherent combining of two transmitting dishes for the QO-100 (Es'hail-2) DATV uplink at 2.4 GHz.
 
-> **Work in progress.** The dish-combining system itself is not finished yet. What works today are two
-> independent tools, each with an ESP32-C6 controller and a NanoVNA characterization app:
+> **Work in progress.** The automatic dish combining is not finished yet. What works today:
 >
 > - **[PE44820 phase shifter](#phase-shifter-pe44820)**: set and measure RF phase
 > - **[PE43702 step attenuator](#step-attenuator-pe43702)**: set and measure RF level
+> - **[Manual web control](#manual-web-control-dish-combiner)**: one ESP32-C6 serves a web page with an
+>   attenuation slider, a phase slider and the live BATC QO-100 spectrum
+> - **[Live NanoVNA monitor](#live-monitor-monitorpy)**: continuous gain and phase readout
 >
-> Both can be used as they are in any other application that needs a computer-controlled RF phase shifter
-> or attenuator.
+> The phase shifter and the attenuator can be used as they are in any other application that needs a
+> computer-controlled RF phase shifter or attenuator.
 
 ## Objective
 
@@ -19,11 +21,11 @@ shifter in one RF path makes it possible to find, experimentally, the setting th
 signal. Finding the deepest cancellation null is an alternative optimization method.
 
 ```
-                        ┌─> PA 1 ──────────────> Dish 1
-PlutoSDR ──> Splitter ──┤
+                        ┌─> PE43702 ──> PA 1 ──> Dish 1
+PlutoSDR ──> Splitter ──┤   attenuator
                         └─> PE44820 ──> PA 2 ──> Dish 2
-                               ▲
-                             ESP32  (phase control over USB)
+                            phase shifter
+                       both controlled by an ESP32-C6
 ```
 
 Absolute phase accuracy is not important for the final application; the optimum is found by measurement.
@@ -85,12 +87,14 @@ needs a little more drive; it does not reduce the transmitted power.
 | Phase shifter characterization app: THROUGH reference, sweeps, model, test | Working |
 | ESP32-C6 firmware for the PE43702 attenuator (serial mode) | Working |
 | Attenuator characterization app: THROUGH reference, sweeps, model, test | Working |
+| Manual web control (attenuation and phase sliders, BATC spectrum, level trend) | Working |
+| Live NanoVNA gain and phase monitor | Working |
 | Automatic phase optimization using the received QO-100 downlink | Planned |
 | Complete dual-dish station | Planned |
 
 Both apps need a **NanoVNA V2** (S-A-A-2) for characterization. They use its binary USB protocol directly;
 calibration done in NanoVNA-Saver is *not* used. The controllers are built on an **ESP32-C6 SuperMini**
-([pinout](doc/pinout.png)). Each firmware controls one module; flash the one you need.
+([pinout](doc/pinout.png)). The phase shifter and attenuator firmwares each control one module; the web control firmware controls both.
 
 ## Phase shifter (PE44820)
 
@@ -222,6 +226,54 @@ holds the polynomial coefficients (highest power first): `attenuation_db = polyv
 
 All example data describes one particular module and cable set: measure your own before relying on it.
 
+## Manual web control (dish combiner)
+
+One ESP32-C6 controls **both** modules (same wiring as above) and serves a web page over Wi-Fi. Nothing is
+adjusted automatically: you move the sliders.
+
+- **BATC spectrum** of the QO-100 wideband transponder, read by your browser from the BATC server (internet
+  needed). Every signal except the beacon shows its level **in dB against the beacon plateau**.
+- **Trend plot:** click a signal in the spectrum and its level against the beacon is plotted for the last
+  2 minutes, which shows how a transmission changes while you adjust the sliders.
+- **Attenuation** slider (0 to 29.25 dB, in addition to the insertion loss) for path 1 and **phase** slider
+  (0 to 359°) for path 2. The ESP32 picks the control word from the measured models of the example data. After
+  a restart, attenuation is 0 and phase is 0°.
+- A green or red LED at the top shows whether the ESP32 answers.
+
+The page is at `http://dishcombiner.local` (or the IP address printed on the USB serial port every 5 seconds).
+
+Before building, create `include/wifi_credentials.h` (it is not in the repository, so your password stays
+private):
+
+```cpp
+#define WIFI_SSID "your network"
+#define WIFI_PASSWORD "your password"
+```
+
+```
+pio run -e combiner-esp32-c6 -t upload
+```
+
+The models are constants at the top of `src/combiner.cpp`, copied from the example `attenuator_calibration.json`
+(2395 MHz) and `phase_calibration.json` (2406.5 MHz). **They describe one particular module and cable set:**
+after characterizing your own, copy your coefficients there. There is no password on the web page, so use it only
+on a network you trust.
+
+## Live monitor (`monitor.py`)
+
+Shows the gain and phase between the NanoVNA ports **continuously** (about 5 readings per second) in large
+numbers and scrolling charts. Connect the NanoVNA to your circuit, move a slider or switch, and watch the
+effect. It does not talk to the ESP32.
+
+- Choose the **frequency** (default 2400 MHz).
+- The raw reading **includes the cables and is not calibrated**. Press **Set zero here** to subtract the
+  present reading: gain and phase are then shown relative to that point, which is what matters when you look
+  for changes. **Remove zero** goes back to raw values. Changing the frequency removes the zero.
+
+```
+python monitor.py
+```
+
 ## Getting started
 
 ### Firmware
@@ -231,7 +283,10 @@ With [PlatformIO](https://platformio.org/), choose the controller you want:
 ```
 pio run -e phase-shifter-esp32-c6 -t upload
 pio run -e attenuator-esp32-c6 -t upload
+pio run -e combiner-esp32-c6 -t upload     # see Manual web control
 ```
+
+If several ports exist, add `--upload-port COMx`. A plain upload without `-e` flashes every environment in turn.
 
 A prebuilt phase shifter firmware is also on the [Releases](../../releases) page (flash at offset `0x0`):
 
@@ -247,7 +302,7 @@ From source (Python 3.11):
 python -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
-python phaseShifter.py      # or: python attenuator.py
+python phaseShifter.py      # or: python attenuator.py, python monitor.py
 ```
 
 The phase shifter app is also available as a Windows .exe on the [Releases](../../releases) page; build it
@@ -258,8 +313,10 @@ yourself with `pip install pyinstaller` and `pyinstaller PE44820-Characterizatio
 | Path | Content |
 | --- | --- |
 | `phaseShifter.py`, `attenuator.py` | Characterization apps |
+| `monitor.py` | Live NanoVNA gain and phase monitor |
 | `src/main.cpp` | Phase shifter firmware |
 | `src/attenuator.cpp` | Attenuator firmware |
+| `src/combiner.cpp` | Web control firmware (both modules, BATC spectrum) |
 | `platformio.ini` | One build environment per firmware |
 | `doc/` | Wiring, pinout, module photos, app assets |
 | `*.json`, `*.csv` | Example measurement data |

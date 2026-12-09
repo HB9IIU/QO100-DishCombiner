@@ -36,10 +36,19 @@ void setup() {
 
 void loop() {
     static String command;
+    static bool commandReceived = false;
+    static unsigned long lastWelcome = 0;
+    // Until the first command arrives, announce the controller so a serial monitor shows it is alive.
+    if (!commandReceived && millis() - lastWelcome >= 2000) {
+        lastWelcome = millis();
+        usbSerial.println("PE44820 phase shifter controller ready");
+        usbSerial.println("Commands: ID, or 0-255 (1.40625 degree steps)");
+    }
     while (usbSerial.available()) {
         char c = usbSerial.read();
         if (c == '\n') {
             command.trim();
+            if (command.length() > 0) commandReceived = true;
             if (command == "ID") {
                 // Lets the PC app recognise this controller among other serial devices.
                 usbSerial.println(IDENTITY);
