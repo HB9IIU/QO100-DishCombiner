@@ -358,6 +358,7 @@ yourself with `pip install pyinstaller` and `pyinstaller PE44820-Characterizatio
 
 ## Reference
 
+- [pSemi PE43702 digital step attenuator datasheet](doc/Attenuator/PE43702.PDF)
 - pSemi Application Note 45, PE44820 phase accuracy optimization: <https://www.psemi.com/pdf/app_notes/an45.pdf>
 
 ## License
