@@ -2,6 +2,8 @@
 
 Coherent combining of two transmitting dishes for the QO-100 (Es'hail-2) DATV uplink at 2.4 GHz.
 
+**Project presentation:** [View the PDF](doc/Presentation/QO100_DishCombiner_HB9IIU_V4.pdf) | [Download the PowerPoint](doc/Presentation/QO100_DishCombiner_HB9IIU_V4.pptx)
+
 > **Work in progress.** The automatic dish combining is not finished yet. What works today:
 >
 > - **[PE44820 phase shifter](#phase-shifter-pe44820)**: set and measure RF phase
